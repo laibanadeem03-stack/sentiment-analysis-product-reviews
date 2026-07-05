@@ -2,6 +2,9 @@ import streamlit as st
 import joblib
 import numpy as np
 import matplotlib.pyplot as plt
+from pathlib import Path
+
+from csv_import import CsvReviewImportError, read_reviews_csv
 
 # ------------------ PAGE CONFIG ------------------ #
 st.set_page_config(
@@ -59,8 +62,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ------------------ LOAD MODELS ------------------ #
-model = joblib.load(r"C:\Users\User\Documents\6th Semester\ML\project\Sentiment_app\voting_model.pkl")
-vectorizer = joblib.load(r"C:\Users\User\Documents\6th Semester\ML\project\Sentiment_app\vectorizer.pkl")
+BASE_DIR = Path(__file__).resolve().parent
+model = joblib.load(BASE_DIR / "voting_model.pkl")
+vectorizer = joblib.load(BASE_DIR / "vectorizer.pkl")
 
 # ------------------ TITLE ------------------ #
 st.title("🧠 Sentiment Analysis App")
@@ -73,12 +77,19 @@ def get_star_rating(confidence):
     stars = int(round(confidence / 20))  # 0–100 → 0–5 stars
     return "⭐" * stars + "☆" * (5 - stars)
 
+def predict_reviews(reviews):
+    vectorized_input = vectorizer.transform(reviews)
+    predictions = model.predict(vectorized_input)
+    probabilities = model.predict_proba(vectorized_input)
+    confidences = np.max(probabilities, axis=1) * 100
+    return predictions, probabilities, confidences
+
 if st.button("🔍 Analyze", type="primary"):
     if text_input.strip():
-        vectorized_input = vectorizer.transform([text_input])
-        prediction = model.predict(vectorized_input)[0]
-        probabilities = model.predict_proba(vectorized_input)[0]
-        confidence = np.max(probabilities) * 100
+        predictions, probabilities, confidences = predict_reviews([text_input])
+        prediction = predictions[0]
+        probability_row = probabilities[0]
+        confidence = confidences[0]
         emoji_icon = {"positive": "😊", "negative": "😞", "neutral": "😐"}[prediction]
 
         # ---- Show Sentiment Result ---- #
@@ -100,6 +111,34 @@ if st.button("🔍 Analyze", type="primary"):
         labels = ["Positive", "Negative", "Neutral"]
         colors = ["#28a745", "#dc3545", "#6c757d"]
         fig, ax = plt.subplots()
-        ax.pie(probabilities, labels=labels, autopct='%1.1f%%', colors=colors, startangle=140)
+        ax.pie(probability_row, labels=labels, autopct='%1.1f%%', colors=colors, startangle=140)
         ax.axis("equal")
         st.pyplot(fig)
+
+st.markdown("---")
+st.subheader("Batch Review CSV")
+uploaded_csv = st.file_uploader(
+    "Upload a CSV with a review, text, comment, feedback, or Xquik text column",
+    type=["csv"],
+)
+
+if uploaded_csv is not None:
+    try:
+        batch_reviews, detected_column = read_reviews_csv(uploaded_csv)
+    except CsvReviewImportError as exc:
+        st.error(str(exc))
+    else:
+        st.caption(f"Detected `{detected_column}` with {len(batch_reviews)} usable reviews.")
+        if st.button("Analyze CSV", type="primary"):
+            review_texts = batch_reviews["review_text"].to_list()
+            predictions, _, confidences = predict_reviews(review_texts)
+            results = batch_reviews.copy()
+            results["prediction"] = predictions
+            results["confidence"] = np.round(confidences, 2)
+            st.dataframe(results, use_container_width=True)
+            st.download_button(
+                "Download predictions",
+                data=results.to_csv(index=False).encode("utf-8"),
+                file_name="sentiment_predictions.csv",
+                mime="text/csv",
+            )
